@@ -174,7 +174,7 @@
             /* استمارة تفريغ تحليل الأداء */
             .form-print-page { padding: 0 !important; margin: 0 !important; }
             .form-print-page h2 { font-size: 16px !important; margin-bottom: 10px !important; padding-bottom: 6px; border-bottom: 2px solid #000 !important; color: #000 !important; }
-            .form-print-page .form-meta { margin-bottom: 10px !important; }
+            .form-print-page .form-meta { margin-bottom: 10px !important; grid-template-columns: 2.4fr 1.4fr 1fr !important; }
             .form-print-page .form-meta input { border: none !important; border-bottom: 1px dotted #000 !important; background: transparent !important; padding: 0 4px; font-size: 12px; }
             .form-print-page table.form-table { table-layout: fixed; font-size: 11px; }
             .form-print-page table.form-table th { border: 1px solid #000 !important; padding: 5px 4px !important; font-size: 10.5px; }
@@ -354,6 +354,19 @@
         };
 
         const initialMaxScores = Array(QUESTIONS_COUNT).fill(1); 
+
+        // ================= أسماء المفردات =================
+        // الاسم الفارغ يعني الاسم الافتراضي (م1، م2...). المفتاح الثابت للمفردة لا يتغير بتغيّر اسمها
+        const ITEM_NAME_MAX = 40;
+        const itemKey = (i) => `م${i + 1}`;
+        const itemLabel = (names, i) => names[i] || itemKey(i);
+        const normalizeItemNames = (names) => Array.from({ length: QUESTIONS_COUNT }, (_, i) => {
+            const name = Array.isArray(names) && typeof names[i] === 'string' ? names[i].trim().slice(0, ITEM_NAME_MAX) : '';
+            return name === itemKey(i) ? '' : name;
+        });
+        // يقبل الأرقام العربية والفاصلة العشرية العربية
+        const toLatinNumber = (v) => String(v).replace(/[٠-٩]/g, d => '٠١٢٣٤٥٦٧٨٩'.indexOf(d)).replace(/[٫,،]/g, '.').trim();
+        const round2 = (n) => Math.round(n * 100) / 100;
 
         // ================= المظهر: الألوان وخيارات الرسوم =================
         const BRAND_PRESETS = [
@@ -626,15 +639,19 @@
             const items = stats.questionsAnalysis.filter(q => q.status !== 'مستبعد');
             const data = easeSort === 'hard' ? [...items].sort((a, b) => a.ease - b.ease) : items;
             const fs = printing ? 8 : 11;
+            // الأسماء الطويلة تُكتب مائلة ومختصرة حتى تظهر كلها تحت الرسم
+            const longNames = items.some(q => q.question.length > 4);
+            const shortName = (n) => n.length > 14 ? `${n.slice(0, 13)}…\u200f` : n;
+            const slanted = longNames ? { interval: 0, angle: -45, textAnchor: 'end', height: printing ? 50 : 80, tickFormatter: shortName } : { minTickGap: 6 };
             const tip = ({ active, payload }) => {
                 if (!active || !payload || !payload.length) return null;
                 const q = payload[0].payload;
-                return <TipBox title={`المفردة ${q.question}`} rows={[['معامل السهولة', q.ease, easeColor(q.ease)], ['معامل الصعوبة', q.difficulty], ['التصنيف', q.status]]} />;
+                return <TipBox title={`المفردة ${q.question}`} rows={[['الدرجة العظمى', q.maxScore], ['معامل السهولة', q.ease, easeColor(q.ease)], ['معامل الصعوبة', q.difficulty], ['التصنيف', q.status]]} />;
             };
             const common = { data, margin: { top: 8, right: 8, left: -20, bottom: 0 } };
             const axes = [
                 showGrid ? <CartesianGrid key="g" vertical={false} stroke="#e2e8f0" /> : null,
-                <XAxis key="x" dataKey="question" fontSize={fs} tick={{ fill: '#64748b' }} tickLine={false} axisLine={AXIS} minTickGap={6} />,
+                <XAxis key="x" dataKey="question" fontSize={fs} tick={{ fill: '#64748b' }} tickLine={false} axisLine={AXIS} {...slanted} />,
                 <YAxis key="y" domain={[0, 1]} ticks={[0, 0.25, 0.5, 0.75, 1]} fontSize={fs} tick={{ fill: '#64748b' }} tickLine={false} axisLine={false} />,
                 printing ? null : <Tooltip key="t" content={tip} cursor={easeType === 'line' ? { stroke: '#94a3b8' } : { fill: '#f1f5f9' }} />
             ];
@@ -663,12 +680,12 @@
                             {easeType === 'line' ? (
                                 <AreaChart {...common}>{axes}
                                     <Area isAnimationActive={false} type="linear" dataKey="ease" stroke="var(--brand)" strokeWidth={2} fill="var(--brand)" fillOpacity={0.1}
-                                        dot={({ cx, cy, payload }) => <circle key={payload.question} cx={cx} cy={cy} r={printing ? 2.5 : 4} fill={easeColor(payload.ease)} fillOpacity={1} stroke="#fff" strokeWidth={printing ? 0.5 : 1.5} />} activeDot={{ r: 5, stroke: '#fff', strokeWidth: 2 }} />{limit}
+                                        dot={({ cx, cy, payload }) => <circle key={payload.key} cx={cx} cy={cy} r={printing ? 2.5 : 4} fill={easeColor(payload.ease)} fillOpacity={1} stroke="#fff" strokeWidth={printing ? 0.5 : 1.5} />} activeDot={{ r: 5, stroke: '#fff', strokeWidth: 2 }} />{limit}
                                 </AreaChart>
                             ) : (
                                 <BarChart {...common} barCategoryGap={data.length > 30 ? '15%' : '25%'}>{axes}
                                     <Bar isAnimationActive={false} dataKey="ease" radius={[3, 3, 0, 0]} maxBarSize={24}>
-                                        {data.map(q => <Cell key={q.question} fill={easeColor(q.ease)} />)}
+                                        {data.map(q => <Cell key={q.key} fill={easeColor(q.ease)} />)}
                                     </Bar>{limit}
                                 </BarChart>
                             )}
@@ -808,40 +825,40 @@
                                         </td>
                                         <td className="border border-slate-300 print:border-black p-1 align-top">
                                             <RenderField 
-                                                qKey={q.question} 
+                                                qKey={q.key} 
                                                 field="objective" 
                                                 options={SOCIAL_STUDIES_CONTENT.objectives} 
                                                 placeholder="اكتب الهدف..."
-                                                value={formInputs.items[q.question]?.objective}
+                                                value={formInputs.items[q.key]?.objective}
                                                 onChange={handleItemChange}
                                             />
                                         </td>
                                         <td className="border border-slate-300 print:border-black p-1 align-top">
                                             <MultiLevelField 
-                                                qKey={q.question} 
+                                                qKey={q.key} 
                                                 field="cognitive" 
                                                 options={SOCIAL_STUDIES_CONTENT.cognitive} 
-                                                value={formInputs.items[q.question]?.cognitive}
+                                                value={formInputs.items[q.key]?.cognitive}
                                                 onChange={handleItemChange}
                                             />
                                         </td>
                                         <td className="border border-slate-300 print:border-black p-1 align-top">
                                             <RenderField 
-                                                qKey={q.question} 
+                                                qKey={q.key} 
                                                 field="reason" 
                                                 options={SOCIAL_STUDIES_CONTENT.reasons} 
                                                 placeholder="السبب..."
-                                                value={formInputs.items[q.question]?.reason}
+                                                value={formInputs.items[q.key]?.reason}
                                                 onChange={handleItemChange}
                                             />
                                         </td>
                                         <td className="border border-slate-300 print:border-black p-1 align-top">
                                             <RenderField 
-                                                qKey={q.question} 
+                                                qKey={q.key} 
                                                 field="plan" 
                                                 options={SOCIAL_STUDIES_CONTENT.plans} 
                                                 placeholder="الخطة..."
-                                                value={formInputs.items[q.question]?.plan}
+                                                value={formInputs.items[q.key]?.plan}
                                                 onChange={handleItemChange}
                                             />
                                         </td>
@@ -1061,9 +1078,9 @@
             scores: Array.from({ length: QUESTIONS_COUNT }, (_, i) => Number(s[`q${i + 1}`]) || 0)
         }));
 
-        const buildShareText = ({ studentsData, maxScores, examTitle, teacher }) => {
+        const buildShareText = ({ studentsData, maxScores, itemNames, examTitle, teacher }) => {
             const rows = toShareRows(studentsData);
-            const body = toBase64(JSON.stringify({ device: getDeviceId(), teacher, title: examTitle, max: maxScores, rows: rows.map(r => [r.name, r.scores]) }));
+            const body = toBase64(JSON.stringify({ device: getDeviceId(), teacher, title: examTitle, max: maxScores, names: itemNames, rows: rows.map(r => [r.name, r.scores]) }));
             return `نتائج اختبار: ${examTitle}${teacher ? ` | المعلم: ${teacher}` : ''} | عدد الطلاب: ${rows.length}\nانسخ الرسالة كاملة والصقها في الجهاز الرئيسي\n[[EXAM1:${checksum(body)}:${body}]]`;
         };
 
@@ -1079,7 +1096,7 @@
             if (text.trim().startsWith('{')) {
                 try {
                     const f = JSON.parse(text);
-                    add({ device: f.device || null, teacher: f.teacher || '', title: f.examTitle || '', max: f.maxScores, rows: toShareRows(f.studentsData) });
+                    add({ device: f.device || null, teacher: f.teacher || '', title: f.examTitle || '', max: f.maxScores, names: normalizeItemNames(f.itemNames), rows: toShareRows(f.studentsData) });
                 } catch (e) { failed++; }
                 return { parts, failed };
             }
@@ -1090,7 +1107,7 @@
                 if (checksum(body) !== sum) { failed++; return; }
                 try {
                     const d = JSON.parse(fromBase64(body));
-                    add({ device: d.device, teacher: d.teacher || '', title: d.title || '', max: d.max, rows: d.rows.map(([name, scores]) => ({ name, scores })) });
+                    add({ device: d.device, teacher: d.teacher || '', title: d.title || '', max: d.max, names: normalizeItemNames(d.names), rows: d.rows.map(([name, scores]) => ({ name, scores })) });
                 } catch (e) { failed++; }
             });
             if (!found.length && !failed) failed = 1;
@@ -1117,7 +1134,7 @@
             return ok;
         };
 
-        const CollectModal = ({ isOpen, onClose, studentsData, maxScores, examTitle, onExport, onMerge }) => {
+        const CollectModal = ({ isOpen, onClose, studentsData, maxScores, itemNames, examTitle, defaultTeacher, onExport, onMerge }) => {
             const [teacher, setTeacher] = useState(() => localStorage.getItem('teacher_name') || '');
             const [copyState, setCopyState] = useState(null);
             const [exportedName, setExportedName] = useState('');
@@ -1128,6 +1145,7 @@
             const [includeOwn, setIncludeOwn] = useState(true);
             const filesRef = useRef(null);
             useEffect(() => { localStorage.setItem('teacher_name', teacher); }, [teacher]);
+            useEffect(() => { if (isOpen && !teacher && defaultTeacher) setTeacher(defaultTeacher); }, [isOpen]);
             useEffect(() => { setCopyState(null); setExportedName(''); }, [isOpen, teacher]);
 
             const ownRows = useMemo(() => isOpen ? toShareRows(studentsData) : [], [isOpen, studentsData]);
@@ -1136,10 +1154,13 @@
             const useOwn = includeOwn && ownRows.length > 0;
             // المرجع في الدرجات العظمى: هذا الجهاز إن كانت بياناته ضمن الدمج، وإلا أول بيانات مضافة
             const refMax = useOwn || !parts.length ? maxScores : parts[0].max;
+            // أسماء المفردات: المرجع أولاً، والمفردة التي لم تُسمَّ فيه تأخذ اسمها من أول جهاز سمّاها
+            const nameSources = [...(useOwn || !parts.length ? [itemNames] : []), ...parts.map(p => p.names)];
+            const mergedNames = Array.from({ length: QUESTIONS_COUNT }, (_, i) => (nameSources.find(n => n[i]) || [])[i] || '');
             const allRows = [...(useOwn ? ownRows : []), ...parts.flatMap(p => p.rows)];
             const partLabel = (p, i) => p.teacher || p.fileName || `جهاز ${i + 1}`;
             const checked = parts.map((p, i) => {
-                const diff = p.max.map((m, q) => m !== refMax[q] ? `م${q + 1}` : null).filter(Boolean);
+                const diff = p.max.map((m, q) => m !== refMax[q] ? itemLabel(mergedNames, q) : null).filter(Boolean);
                 const warnings = [];
                 if (p.device && parts.some((o, j) => j < i && o.device === p.device)) warnings.push('أُضيفت بيانات من الجهاز نفسه مرتين. إن كانت هذه نسخة محدّثة فاحذف القديمة.');
                 const ownScores = new Set(ownRows.map(r => r.scores.join()));
@@ -1188,12 +1209,12 @@
             const handleFiles = (e) => { readFiles(e.target.files); e.target.value = null; };
             const handleDrop = (e) => { e.preventDefault(); setDragging(false); readFiles(e.dataTransfer.files); };
             const handleCopy = async () => {
-                const text = buildShareText({ studentsData, maxScores, examTitle, teacher: teacher.trim() });
+                const text = buildShareText({ studentsData, maxScores, itemNames, examTitle, teacher: teacher.trim() });
                 setCopyState(await copyText(text) ? { ok: true } : { ok: false, text });
             };
             const handleMerge = () => {
                 if (ownRows.length > 0 && !useOwn && !confirm(`بيانات هذا الجهاز (${ownRows.length} من الطلاب) لن تدخل في الدمج وستحل البيانات الجديدة محلها. هل تريد المتابعة؟`)) return;
-                onMerge({ rows: allRows, max: refMax, title: useOwn ? '' : parts[0].title, backup: ownRows.length > 0 });
+                onMerge({ rows: allRows, max: refMax, names: mergedNames, title: useOwn ? '' : parts[0].title, backup: ownRows.length > 0 });
                 setParts([]); setPasteText(''); setMessage(null); setIncludeOwn(true);
             };
 
@@ -1273,32 +1294,198 @@
             );
         };
 
+        // ================= بيانات المدرسة والمعلمين =================
+        // تُحفظ مع بيانات الاستمارة، فتنتقل مع الملفات المحفوظة والتصدير والاستيراد
+        const STAFF_FIELDS = [['teacher', 'معلم المادة'], ['seniorTeacher', 'المعلم الأول'], ['supervisor', 'المشرف التربوي'], ['principal', 'مدير المدرسة']];
+        const INFO_GROUPS = [
+            ['المدرسة والاختبار', [['school', 'اسم المدرسة'], ['subject', 'المادة'], ['grade', 'الصف']]],
+            ['المعلم والإشراف', STAFF_FIELDS]
+        ];
+        const SchoolInfoModal = ({ onClose, formInputs, onChange }) => {
+            const firstRef = useRef(null);
+            useEffect(() => {
+                firstRef.current.focus();
+                const onKey = (e) => { if (e.key === 'Escape') onClose(); };
+                window.addEventListener('keydown', onKey);
+                return () => window.removeEventListener('keydown', onKey);
+            }, []);
+            return (
+                <div className="modal-overlay no-print" onClick={onClose}>
+                    <form role="dialog" aria-modal="true" aria-label="بيانات المدرسة والمعلم" onClick={(e) => e.stopPropagation()} onSubmit={(e) => { e.preventDefault(); onClose(); }} className="bg-white rounded-lg shadow-xl w-full max-w-xl p-4 md:p-6 m-4 max-h-[90vh] overflow-y-auto">
+                        <div className="flex justify-between items-center">
+                            <h3 className="text-xl font-bold text-slate-800 flex items-center gap-2"><Icons.FileText /> بيانات المدرسة والمعلم</h3>
+                            <button type="button" onClick={onClose} aria-label="إغلاق" className="text-slate-400 hover:text-red-500"><Icons.X /></button>
+                        </div>
+                        <p className="text-sm text-slate-600 mt-1 pb-3 border-b border-slate-200">تظهر في ترويسة التقرير المطبوع والاستمارة والتواقيع. الخانة الفارغة تبقى منقّطة لتُكتب باليد.</p>
+                        {INFO_GROUPS.map(([title, fields], g) => (
+                            <fieldset key={title} className="mt-4">
+                                <legend className="font-bold text-slate-900 mb-2">{title}</legend>
+                                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                                    {fields.map(([field, label], i) => (
+                                        <label key={field} className={`block text-sm font-medium text-slate-700 ${field === 'school' ? 'sm:col-span-2' : ''}`}>{label}
+                                            <input ref={g === 0 && i === 0 ? firstRef : undefined} type="text" maxLength={80} value={formInputs[field] || ''} onChange={(e) => onChange(e, field)} className="mt-1 w-full border border-slate-300 rounded-lg px-3 py-2 font-normal text-slate-900 focus:outline-none focus:border-blue-500" />
+                                        </label>
+                                    ))}
+                                </div>
+                            </fieldset>
+                        ))}
+                        <div className="flex items-center justify-between gap-3 mt-5">
+                            <span className="text-sm text-slate-500">تُحفظ البيانات تلقائياً أثناء الكتابة.</span>
+                            <button type="submit" className="bg-blue-600 text-white font-bold px-6 py-2 rounded-lg hover:bg-blue-700">تم</button>
+                        </div>
+                    </form>
+                </div>
+            );
+        };
+
+        // ================= تعديل المفردات: الاسم والدرجة العظمى =================
+        const ItemsEditor = ({ onClose, maxScores, itemNames, focusIndex, onSave }) => {
+            // نعدّل على نسخة مؤقتة، ولا يتغير شيء في الدرجات قبل الضغط على "حفظ"
+            const [draft, setDraft] = useState(() => maxScores.map((max, i) => ({ i, name: itemNames[i], max: max > 0 ? String(max) : '1', on: max > 0 })));
+            const [bulk, setBulk] = useState('2');
+            const [countDraft, setCountDraft] = useState(null);
+            const [showErrors, setShowErrors] = useState(false);
+            const listRef = useRef(null);
+            const focusRow = (i) => {
+                const el = listRef.current && listRef.current.querySelector(`[data-item="${i}"]`);
+                if (el) { el.scrollIntoView({ block: 'center' }); el.focus(); el.select(); }
+            };
+            useEffect(() => { if (focusIndex !== null) focusRow(focusIndex); }, []);
+
+            const parseMark = (v) => { const t = toLatinNumber(v); return /^(\d+\.?\d*|\.\d+)$/.test(t) ? round2(parseFloat(t)) : NaN; };
+            const isValidMark = (v) => { const n = parseMark(v); return n > 0 && n <= 100; };
+            const active = draft.filter(d => d.on);
+            const total = round2(active.reduce((sum, d) => sum + (parseMark(d.max) || 0), 0));
+            const invalid = active.filter(d => !isValidMark(d.max));
+            const labels = active.map(d => d.name.trim() || itemKey(d.i));
+            const repeated = [...new Set(labels.filter((n, j) => labels.indexOf(n) !== j))];
+
+            const patch = (i, change) => setDraft(prev => prev.map(d => d.i === i ? { ...d, ...change } : d));
+            const step = (d, by) => patch(d.i, { max: String(Math.min(100, Math.max(1, round2((parseMark(d.max) || 0) + by)))) });
+            const withAdded = (list) => {
+                const last = list.reduce((m, d) => d.on ? d.i : m, -1);
+                const slot = list.find(d => !d.on && d.i > last) || list.find(d => !d.on);
+                return slot ? { list: list.map(d => d.i === slot.i ? { ...d, on: true, name: '', max: '1' } : d), added: slot.i } : { list, added: null };
+            };
+            const addItem = () => {
+                const { list, added } = withAdded(draft);
+                if (added === null) return;
+                ReactDOM.flushSync(() => setDraft(list));
+                focusRow(added);
+            };
+            const commitCount = () => {
+                if (countDraft === null) return;
+                const n = parseInt(toLatinNumber(countDraft));
+                setCountDraft(null);
+                if (!(n >= 1)) return;
+                const target = Math.min(n, QUESTIONS_COUNT);
+                let list = draft;
+                while (list.filter(d => d.on).length < target) list = withAdded(list).list;
+                const keep = new Set(list.filter(d => d.on).slice(0, target).map(d => d.i));
+                setDraft(list.map(d => ({ ...d, on: keep.has(d.i) })));
+            };
+            const save = () => {
+                if (invalid.length || !active.length) { setShowErrors(true); if (invalid.length) focusRow(invalid[0].i); return; }
+                onSave(draft.map(d => d.on ? parseMark(d.max) : 0), draft.map(d => d.on ? d.name : ''));
+            };
+            const field = 'border border-slate-300 rounded-lg py-1.5 focus:outline-none focus:border-blue-500';
+            const stepBtn = 'w-8 h-9 shrink-0 rounded-lg border border-slate-300 font-bold text-slate-700 hover:bg-slate-50 disabled:opacity-40';
+
+            return (
+                <div className="modal-overlay no-print">
+                    <div role="dialog" aria-modal="true" aria-label="تعديل المفردات" className="bg-white rounded-lg shadow-xl w-full max-w-2xl m-4 max-h-[90vh] flex flex-col">
+                        <div className="p-4 md:p-6 pb-3 md:pb-4 border-b border-slate-200">
+                            <div className="flex justify-between items-center">
+                                <h3 className="text-xl font-bold text-slate-800 flex items-center gap-2"><Icons.PenLine /> تعديل المفردات</h3>
+                                <button onClick={onClose} aria-label="إغلاق دون حفظ" className="text-slate-400 hover:text-red-500"><Icons.X /></button>
+                            </div>
+                            <p className="text-sm text-slate-600 mt-1">اكتب اسم كل مفردة وحدد درجتها. الاسم الفارغ يبقى على الاسم الافتراضي.</p>
+                            <div className="flex flex-wrap items-center gap-x-6 gap-y-2 mt-3 text-sm text-slate-700">
+                                <label className="flex items-center gap-2">عدد المفردات:
+                                    <input type="text" inputMode="numeric" value={countDraft ?? active.length} onChange={(e) => setCountDraft(e.target.value)} onBlur={commitCount} onKeyDown={(e) => { if (e.key === 'Enter') e.target.blur(); }} className={`${field} w-16 text-center font-bold`} />
+                                </label>
+                                <div className="flex items-center gap-2">
+                                    <label className="flex items-center gap-2">درجة موحدة:
+                                        <input type="text" inputMode="decimal" value={bulk} onChange={(e) => setBulk(e.target.value)} className={`${field} w-16 text-center font-bold`} />
+                                    </label>
+                                    <button onClick={() => setDraft(prev => prev.map(d => d.on ? { ...d, max: String(parseMark(bulk)) } : d))} disabled={!isValidMark(bulk)} className="px-3 py-1.5 font-medium text-blue-700 border border-slate-300 rounded-lg hover:bg-blue-50 disabled:opacity-50">تطبيق على الكل</button>
+                                </div>
+                            </div>
+                        </div>
+
+                        <ul ref={listRef} className="flex-1 overflow-y-auto px-4 md:px-6 divide-y divide-slate-100">
+                            {active.map(d => {
+                                const label = d.name.trim() || itemKey(d.i);
+                                const bad = !isValidMark(d.max);
+                                return (
+                                    <li key={d.i} className="flex items-center gap-2 py-2">
+                                        <span className="hidden sm:block w-10 shrink-0 text-xs text-slate-500">{itemKey(d.i)}</span>
+                                        <input type="text" data-item={d.i} value={d.name} maxLength={ITEM_NAME_MAX} placeholder={itemKey(d.i)} aria-label={`اسم المفردة ${itemKey(d.i)}`} onChange={(e) => patch(d.i, { name: e.target.value })} className={`${field} flex-1 min-w-0 px-3 text-slate-900`} />
+                                        <button onClick={() => step(d, 1)} aria-label={`زيادة درجة ${label}`} className={stepBtn}>+</button>
+                                        <input type="text" inputMode="decimal" value={d.max} aria-label={`درجة ${label}`} aria-invalid={bad} onFocus={(e) => e.target.select()} onChange={(e) => patch(d.i, { max: e.target.value })} className={`${field} w-14 shrink-0 text-center font-bold ${bad ? 'border-red-500 bg-red-50' : ''}`} />
+                                        <button onClick={() => step(d, -1)} disabled={parseMark(d.max) <= 1} aria-label={`إنقاص درجة ${label}`} className={stepBtn}>−</button>
+                                        <button onClick={() => patch(d.i, { on: false })} aria-label={`حذف المفردة ${label}`} title="حذف المفردة" className="p-2 shrink-0 text-slate-500 hover:text-red-700"><Icons.Trash2 /></button>
+                                    </li>
+                                );
+                            })}
+                        </ul>
+
+                        <div className="p-4 md:px-6 border-t border-slate-200">
+                            {repeated.length > 0 && <p className="text-sm text-amber-700 mb-2">أسماء مكررة: {repeated.slice(0, 5).join('، ')}. يُفضّل تمييزها حتى تتضح في التقرير.</p>}
+                            {showErrors && (invalid.length > 0 || !active.length) && <p role="alert" className="text-sm font-medium text-red-700 mb-2">{active.length ? 'اكتب لكل مفردة درجة أكبر من صفر ولا تزيد على 100.' : 'أضف مفردة واحدة على الأقل.'}</p>}
+                            <div className="flex flex-wrap items-center gap-3">
+                                <button onClick={addItem} disabled={active.length >= QUESTIONS_COUNT} title={active.length >= QUESTIONS_COUNT ? `الحد الأقصى ${QUESTIONS_COUNT} مفردة` : undefined} className="px-3 py-2 text-sm font-medium text-blue-700 border border-slate-300 rounded-lg hover:bg-blue-50 disabled:opacity-50 disabled:cursor-not-allowed">+ إضافة مفردة</button>
+                                <span className="text-sm text-slate-700">الدرجة الكلية: <strong className="text-lg text-slate-900">{total}</strong></span>
+                                <div className="flex gap-2 mr-auto">
+                                    <button onClick={onClose} className="px-4 py-2 font-medium text-slate-700 rounded-lg hover:bg-slate-100">إلغاء</button>
+                                    <button onClick={save} className="bg-blue-600 text-white font-bold px-6 py-2 rounded-lg hover:bg-blue-700">حفظ</button>
+                                </div>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+            );
+        };
+
+        // الدرجة العظمى تُطبَّق عند الخروج من الخانة أو ضغط Enter، حتى لا تُحذف درجات الطلاب بسبب رقم غير مكتمل
+        const MaxScoreInput = ({ score, label, onCommit }) => {
+            const [text, setText] = useState(null);
+            const commit = () => {
+                if (text === null) return;
+                setText(null);
+                const typed = parseFloat(text);
+                if (typed >= 0 && round2(typed) !== score) onCommit(Math.min(100, round2(typed)));
+            };
+            return <input type="number" min="0" max="100" step="any" aria-label={`الدرجة العظمى ${label}`} value={text ?? score} onChange={(e) => setText(e.target.value)} onBlur={commit} onKeyDown={(e) => { if (e.key === 'Enter') e.target.blur(); }} className={`w-12 text-center text-xs font-bold rounded px-1 py-0.5 outline-none border ${score === 0 ? 'bg-slate-100 text-slate-400 border-slate-300' : 'bg-white text-blue-800 border-blue-200 focus:ring-2 focus:ring-blue-400'}`} />;
+        };
+
         const DataEntryView = ({ 
-            data, maxScores, onUpdateData, onUpdateMaxScore, onRandomize, onReset, 
+            data, maxScores, itemNames, onEditItems, onEditInfo, onUpdateData, onUpdateMaxScore, onRandomize, onReset, 
             totalScore, examTitle, setExamTitle, studentCount, onStudentCountChange,
             onExport, onImport, onOpenFileManager, onOpenCollect, onTotalScoreChange
         }) => {
             const fileInputRef = useRef(null);
 
+            const [scoreDraft, setScoreDraft] = useState(null);
+            const presetTotal = [60, 40, 30, 20, 15, 10].find(n => maxScores.every((m, i) => m === (i < n ? 1 : 0)));
             const handleScoreChange = (studentId, questionIndex, value) => {
                 const qKey = `q${questionIndex + 1}`;
                 const maxScore = maxScores[questionIndex];
                 if (maxScore === 0) return;
 
                 if (maxScore === 1) {
+                    value = toLatinNumber(value);
                     if (value === '') { onUpdateData(studentId, qKey, 0); return; }
                     if (value !== '0' && value !== '1') return;
                     onUpdateData(studentId, qKey, parseInt(value));
                 } else {
-                    const parsedVal = parseFloat(value);
-                    const newValue = isNaN(parsedVal) ? 0 : Math.min(Math.max(0, parsedVal), maxScore);
-                    onUpdateData(studentId, qKey, newValue);
+                    // النص المكتوب يبقى كما هو أثناء الكتابة حتى يمكن إدخال كسور مثل 1.5
+                    const typed = toLatinNumber(value);
+                    if (!/^\d*\.?\d*$/.test(typed)) return;
+                    const parsedVal = parseFloat(typed) || 0;
+                    setScoreDraft(parsedVal > maxScore ? null : { studentId, questionIndex, text: typed });
+                    onUpdateData(studentId, qKey, Math.min(round2(parsedVal), maxScore));
                 }
-            };
-
-            const handleMaxScoreChange = (index, value) => {
-                const newValue = Math.max(0, parseFloat(value) || 0);
-                onUpdateMaxScore(index, newValue);
             };
 
             const handleNameChange = (studentId, value) => {
@@ -1340,22 +1527,24 @@
                                 <button onClick={triggerFileUpload} className="flex items-center gap-2 px-3 py-2 text-sm font-medium text-slate-700 border border-slate-300 hover:bg-slate-50 rounded-lg whitespace-nowrap" title="استيراد ملف"><Icons.Upload /> استيراد</button>
                             </div>
                         </div>
-                        <div className="flex flex-wrap items-center gap-x-6 gap-y-3 text-sm text-slate-600">
+                        <div className="flex flex-wrap items-center gap-x-4 gap-y-3 text-sm text-slate-600">
                             <label className="flex items-center gap-2">الدرجة الكلية:
-                                <select onChange={(e) => onTotalScoreChange(e.target.value)} className="bg-white text-slate-900 font-bold rounded-lg border border-slate-300 px-2 py-1.5 cursor-pointer" defaultValue="">
-                                    <option value="" disabled>اختر</option><option value="60">60 درجة (60 مفردة)</option><option value="40">40 درجة (40 مفردة)</option><option value="30">30 درجة (30 مفردة)</option><option value="20">20 درجة (20 مفردة)</option><option value="15">15 درجة (15 مفردة)</option><option value="10">10 درجات (10 مفردات)</option>
+                                <select onChange={(e) => onTotalScoreChange(e.target.value)} className="bg-white text-slate-900 font-bold rounded-lg border border-slate-300 px-2 py-1.5 cursor-pointer" value={presetTotal || ''}>
+                                    <option value="" disabled>مخصصة ({totalScore})</option><option value="60">60 درجة (60 مفردة)</option><option value="40">40 درجة (40 مفردة)</option><option value="30">30 درجة (30 مفردة)</option><option value="20">20 درجة (20 مفردة)</option><option value="15">15 درجة (15 مفردة)</option><option value="10">10 درجات (10 مفردات)</option>
                                 </select>
                             </label>
                             <label className="flex items-center gap-2">عدد الطلاب:
                                 <input type="number" min="1" max="200" value={countDraft ?? studentCount} onChange={(e) => setCountDraft(e.target.value)} onBlur={commitCount} onKeyDown={(e) => { if (e.key === 'Enter') e.target.blur(); }} className="w-20 bg-white text-center text-slate-900 font-bold border border-slate-300 rounded-lg py-1.5 focus:outline-none focus:border-blue-500" />
                             </label>
                             <span>المجموع الحالي: <strong className="text-slate-900 text-base">{totalScore}</strong></span>
+                            <button onClick={onEditInfo} className="flex items-center gap-2 px-3 py-1.5 font-bold text-blue-700 border border-slate-300 hover:bg-blue-50 rounded-lg whitespace-nowrap"><Icons.FileText /> بيانات المدرسة والمعلم</button>
+                            <button onClick={() => onEditItems(null)} className="flex items-center gap-2 px-3 py-1.5 font-bold text-white bg-blue-600 hover:bg-blue-700 rounded-lg whitespace-nowrap"><Icons.PenLine /> تعديل المفردات</button>
                             <div className="flex gap-2 md:mr-auto">
                                 <button onClick={onRandomize} className="flex items-center gap-2 px-3 py-1.5 font-medium text-blue-700 hover:bg-blue-50 rounded-lg whitespace-nowrap"><Icons.RefreshCw /> بيانات تجريبية</button>
                                 <button onClick={onReset} className="flex items-center gap-2 px-3 py-1.5 font-medium text-red-700 hover:bg-red-50 rounded-lg whitespace-nowrap" title="مسح جميع البيانات"><Icons.Trash2 /> تصفير</button>
                             </div>
                         </div>
-                        <p className="text-sm text-slate-500">يمكن تعديل الدرجة العظمى لكل مفردة من الصف الأول في الجدول.</p>
+                        <p className="text-sm text-slate-500">لتغيير أسماء المفردات أو درجاتها اضغط «تعديل المفردات» أو اسم المفردة في الجدول.</p>
                     </div>
 
                     <div className="flex-1 overflow-auto">
@@ -1366,7 +1555,7 @@
                                     <th rowSpan="2" className="p-3 text-xs font-bold text-slate-600 border-b min-w-[160px] text-right bg-slate-100 z-20 sticky right-[50px]">اسم الطالب</th>
                                     {Array.from({ length: QUESTIONS_COUNT }, (_, i) => (
                                         <th key={i} className={`p-2 text-xs font-bold border-b border-l min-w-[60px] ${maxScores[i] === 0 ? 'bg-slate-200 text-slate-400' : 'bg-blue-50/50 text-blue-700'}`}>
-                                            م{i + 1}
+                                            <button onClick={() => onEditItems(i)} title={`تعديل ${itemLabel(itemNames, i)}`} className="block mx-auto max-w-[110px] truncate hover:underline">{itemLabel(itemNames, i)}</button>
                                         </th>
                                     ))}
                                     <th rowSpan="2" className="p-3 text-xs font-bold text-slate-700 border-b min-w-[80px] bg-slate-100">المجموع</th>
@@ -1377,7 +1566,7 @@
                                         <th key={i} className={`p-1 border-b border-l ${score === 0 ? 'bg-slate-200' : 'bg-blue-100/50'}`}>
                                             <div className="flex flex-col items-center gap-1">
                                                 <span className={`text-[10px] ${score === 0 ? 'text-slate-400' : 'text-slate-500'}`}>من</span>
-                                                <input type="number" min="0" value={score} onChange={(e) => handleMaxScoreChange(i, e.target.value)} className={`w-10 text-center text-xs font-bold rounded px-1 py-0.5 outline-none border ${score === 0 ? 'bg-slate-100 text-slate-400 border-slate-300' : 'bg-white text-blue-800 border-blue-200 focus:ring-2 focus:ring-blue-400'}`} />
+                                                <MaxScoreInput score={score} label={itemLabel(itemNames, i)} onCommit={(v) => onUpdateMaxScore(i, v)} />
                                             </div>
                                         </th>
                                     ))}
@@ -1399,7 +1588,7 @@
                                                 const isDisabled = maxScores[i] === 0;
                                                 return (
                                                     <td key={i} className={`p-1 border-l border-slate-100 ${isDisabled ? 'bg-slate-50' : ''}`}>
-                                                        <input type="text" inputMode={maxScores[i] === 1 ? "numeric" : "decimal"} disabled={isDisabled} value={student[`q${i + 1}`] === 0 ? '' : student[`q${i + 1}`]} placeholder={isDisabled ? '-' : '0'} onChange={(e) => handleScoreChange(student.id, i, e.target.value)} className={`w-full text-center p-1 rounded outline-none text-sm font-bold transition-all ${isDisabled ? 'bg-transparent text-slate-300 cursor-not-allowed' : student[`q${i + 1}`] === maxScores[i] ? 'text-green-600 bg-green-50 focus:ring-2 focus:ring-green-400' : student[`q${i + 1}`] === 0 ? 'text-slate-300 focus:ring-2 focus:ring-blue-500' : 'text-slate-700 bg-blue-50/10 focus:ring-2 focus:ring-blue-500'}`} />
+                                                        <input type="text" inputMode={maxScores[i] === 1 ? "numeric" : "decimal"} disabled={isDisabled} value={scoreDraft && scoreDraft.studentId === student.id && scoreDraft.questionIndex === i ? scoreDraft.text : student[`q${i + 1}`] === 0 ? '' : student[`q${i + 1}`]} onBlur={() => { if (scoreDraft) setScoreDraft(null); }} placeholder={isDisabled ? '-' : '0'} onChange={(e) => handleScoreChange(student.id, i, e.target.value)} className={`w-full text-center p-1 rounded outline-none text-sm font-bold transition-all ${isDisabled ? 'bg-transparent text-slate-300 cursor-not-allowed' : student[`q${i + 1}`] === maxScores[i] ? 'text-green-600 bg-green-50 focus:ring-2 focus:ring-green-400' : student[`q${i + 1}`] === 0 ? 'text-slate-300 focus:ring-2 focus:ring-blue-500' : 'text-slate-700 bg-blue-50/10 focus:ring-2 focus:ring-blue-500'}`} />
                                                     </td>
                                                 );
                                             })}
@@ -1415,7 +1604,7 @@
             );
         };
 
-        const AnalysisDashboard = ({ data, maxScores, totalScore, examTitle, formInputs, handleFormInputChange, handleFormItemChange, appearance, setOption }) => {
+        const AnalysisDashboard = ({ data, maxScores, itemNames, totalScore, examTitle, formInputs, handleFormInputChange, handleFormItemChange, appearance, setOption }) => {
             // أثناء الطباعة نثبّت أبعاد الرسوم البيانية بالبكسل حتى تُرسم بالحجم الصحيح على ورق A4
             const [printing, setPrinting] = useState(false);
             useEffect(() => {
@@ -1455,14 +1644,14 @@
                 const questionsAnalysis = Array.from({ length: QUESTIONS_COUNT }, (_, i) => {
                     const qKey = `q${i + 1}`;
                     const qMaxScore = maxScores[i];
-                    if (qMaxScore === 0) return { question: `م${i + 1}`, maxScore: 0, sum: 0, ease: 0, difficulty: 0, status: 'مستبعد' };
+                    if (qMaxScore === 0) return { key: itemKey(i), question: itemLabel(itemNames, i), maxScore: 0, sum: 0, ease: 0, difficulty: 0, status: 'مستبعد' };
                     const scores = analysisData.map(s => s[qKey]);
                     const sum = scores.reduce((a, b) => a + b, 0);
                     const easeIndex = actualStudentCount > 0 ? parseFloat((sum / (actualStudentCount * qMaxScore)).toFixed(2)) : 0;
                     const diffIndex = parseFloat((1 - easeIndex).toFixed(2));
                     let status = 'متوسط';
                     if (easeIndex > 0.8) status = 'سهل جداً'; else if (easeIndex > 0.6) status = 'سهل'; else if (easeIndex < 0.25) status = 'صعب جداً'; else if (easeIndex < 0.45) status = 'صعب';
-                    return { question: `م${i + 1}`, maxScore: qMaxScore, sum: Math.round(sum * 10) / 10, ease: easeIndex, difficulty: diffIndex, status };
+                    return { key: itemKey(i), question: itemLabel(itemNames, i), maxScore: qMaxScore, sum: Math.round(sum * 10) / 10, ease: easeIndex, difficulty: diffIndex, status };
                 });
                 
                 const activeQuestions = questionsAnalysis.filter(q => q.status !== 'مستبعد');
@@ -1481,7 +1670,7 @@
                 const frequencyData = Array.from({ length: 5 }, (_, i) => {
                     const rangeStart = Math.round(i * binSize);
                     const rangeEnd = Math.round((i + 1) * binSize);
-                    const count = allTotals.filter(t => t >= rangeStart && (i === 4 ? t <= rangeEnd : t < rangeEnd)).length;
+                    const count = allTotals.filter(t => t >= rangeStart && (i === 4 || t < rangeEnd)).length;
                     return { range: `${rangeStart} - ${rangeEnd}`, count };
                 });
                 return { 
@@ -1490,7 +1679,7 @@
                     median, mode, stdDev, frequencyData, hardestQuestions, easiestQuestions,
                     actualStudentCount, masteryRate, activeQuestionsCount: activeQuestions.length 
                 };
-            }, [data, totalScore, maxScores]);
+            }, [data, totalScore, maxScores, itemNames]);
 
             const generateReportText = () => {
                 let text = `## 📊 التقرير التحليلي الشامل: ${examTitle}\n\n`;
@@ -1524,13 +1713,13 @@
                     <div className="hidden print:block text-center mb-8 border-b-2 border-slate-800 pb-4 report-header">
                         <h1 className="text-3xl font-bold text-slate-900">{examTitle}</h1>
                         <p className="text-slate-600 mt-2">تقرير التحليل الإحصائي لنتائج الطلاب</p>
-                        {(formInputs.school || formInputs.subject || formInputs.grade) && <p className="mt-1">{[formInputs.school && `المدرسة: ${formInputs.school}`, formInputs.subject && `المادة: ${formInputs.subject}`, formInputs.grade && `الصف: ${formInputs.grade}`].filter(Boolean).join('  |  ')}</p>}
+                        {(formInputs.school || formInputs.subject || formInputs.grade || formInputs.teacher) && <p className="mt-1">{[formInputs.school && `المدرسة: ${formInputs.school}`, formInputs.subject && `المادة: ${formInputs.subject}`, formInputs.grade && `الصف: ${formInputs.grade}`, formInputs.teacher && `المعلم: ${formInputs.teacher}`].filter(Boolean).join('  |  ')}</p>}
                         <div className="flex justify-center gap-6 mt-4 text-sm text-slate-500"><span>عدد الطلاب (المحلل): {stats.actualStudentCount}</span><span>عدد المفردات: {stats.activeQuestionsCount}</span><span>الدرجة الكلية: {totalScore}</span><span>التاريخ: {new Date().toLocaleDateString('ar-EG')}</span></div>
                     </div>
 
                     <div className="no-print">
                         <h2 className="text-2xl font-bold text-slate-900">{examTitle}</h2>
-                        <p className="text-sm text-slate-600 mt-1">{[`${stats.actualStudentCount} من الطلاب`, `${stats.activeQuestionsCount} مفردة`, `الدرجة الكلية ${totalScore}`, formInputs.school, formInputs.subject, formInputs.grade].filter(Boolean).join('، ')}</p>
+                        <p className="text-sm text-slate-600 mt-1">{[`${stats.actualStudentCount} من الطلاب`, `${stats.activeQuestionsCount} مفردة`, `الدرجة الكلية ${totalScore}`, formInputs.school, formInputs.subject, formInputs.grade, formInputs.teacher && `المعلم: ${formInputs.teacher}`].filter(Boolean).join('، ')}</p>
                     </div>
                     <nav aria-label="أقسام التقرير" className="no-print sticky top-16 z-20 -mx-4 px-4 md:mx-0 md:px-0 bg-slate-50 border-b border-slate-200 flex gap-1 overflow-x-auto">
                         {[['charts', 'الرسوم البيانية'], ['tables', 'الجداول'], ['items', 'المفردات'], ['narrative', 'التقرير المكتوب'], ['form', 'الاستمارة'], ['guide', 'معاني المؤشرات']].map(([id, t]) => (
@@ -1586,19 +1775,14 @@
 
                     {/* Signatures Section (للطباعة فقط) */}
                     <div className="hidden print:block mt-4 pt-4 border-t border-gray-300 break-inside-avoid signatures">
-                        <div className="flex justify-between items-center text-center text-sm font-bold">
-                            <div className="w-1/3">
-                                <p className="mb-8">معلم المادة:</p>
-                                <p>........................................</p>
-                            </div>
-                            <div className="w-1/3">
-                                <p className="mb-8">المشرف التربوي/المعلم الأول:</p>
-                                <p>........................................</p>
-                            </div>
-                            <div className="w-1/3">
-                                <p className="mb-8">مدير المدرسة:</p>
-                                <p>........................................</p>
-                            </div>
+                        <div className="grid grid-cols-4 gap-3 text-center text-sm font-bold">
+                            {STAFF_FIELDS.map(([field, label]) => (
+                                <div key={field} className="min-w-0 flex flex-col">
+                                    <p>{label}:</p>
+                                    <p className="flex-1 break-words">{formInputs[field] || <span className="font-normal">الاسم: .......................</span>}</p>
+                                    <p className="mt-2 font-normal">التوقيع: ....................</p>
+                                </div>
+                            ))}
                         </div>
                     </div>
                 </div>
@@ -1629,6 +1813,10 @@
                 const savedScores = localStorage.getItem('current_maxScores');
                 return savedScores ? JSON.parse(savedScores) : initialMaxScores;
             });
+            const [itemNames, setItemNames] = useState(() => normalizeItemNames(JSON.parse(localStorage.getItem('current_itemNames') || 'null')));
+            // null: النافذة مغلقة، وإلا فالمفردة التي يبدأ منها التعديل
+            const [itemsEditor, setItemsEditor] = useState(null);
+            const [isInfoOpen, setIsInfoOpen] = useState(false);
             const [examTitle, setExamTitle] = useState(() => {
                 return localStorage.getItem('current_examTitle') || "تحليل نتائج الاختبار";
             });
@@ -1641,6 +1829,7 @@
 
             useEffect(() => { localStorage.setItem('current_studentsData', JSON.stringify(studentsData)); }, [studentsData]);
             useEffect(() => { localStorage.setItem('current_maxScores', JSON.stringify(maxScores)); }, [maxScores]);
+            useEffect(() => { localStorage.setItem('current_itemNames', JSON.stringify(itemNames)); }, [itemNames]);
             useEffect(() => { localStorage.setItem('current_examTitle', examTitle); }, [examTitle]);
             useEffect(() => { localStorage.setItem('current_formInputs', JSON.stringify(formInputs)); }, [formInputs]);
             useEffect(() => { localStorage.setItem('exam_analysis_saves', JSON.stringify(savedFiles)); }, [savedFiles]);
@@ -1663,20 +1852,21 @@
             }, [studentsCount]);
 
             const handleSaveFile = (fileName) => {
-                const newSave = { studentsData, maxScores, examTitle, studentsCount, formInputs, timestamp: new Date().toISOString() };
+                const newSave = { studentsData, maxScores, itemNames, examTitle, studentsCount, formInputs, timestamp: new Date().toISOString() };
                 setSavedFiles(prev => ({ ...prev, [fileName]: newSave }));
                 alert(`تم حفظ الملف باسم "${fileName}" بنجاح.`);
                 setIsFileManagerOpen(false);
             };
 
-            const handleMergeDevices = ({ rows, max, title, backup }) => {
+            const handleMergeDevices = ({ rows, max, names, title, backup }) => {
                 if (backup) {
-                    const save = { studentsData, maxScores, examTitle, studentsCount, formInputs, timestamp: new Date().toISOString() };
+                    const save = { studentsData, maxScores, itemNames, examTitle, studentsCount, formInputs, timestamp: new Date().toISOString() };
                     setSavedFiles(prev => ({ ...prev, 'نسخة تلقائية قبل الدمج': save }));
                 }
                 setStudentsData(rowsToStudents(rows));
                 setStudentsCount(rows.length);
                 setMaxScores(max);
+                setItemNames(names);
                 if (title) setExamTitle(title);
                 setIsCollectOpen(false);
                 alert(`تم الدمج. عدد الطلاب الآن: ${rows.length}.${backup ? '\nحُفظت بيانات هذا الجهاز السابقة في «ملفات محفوظة» باسم «نسخة تلقائية قبل الدمج».' : ''}`);
@@ -1687,6 +1877,7 @@
                 if (file) {
                     setStudentsData(file.studentsData);
                     setMaxScores(file.maxScores);
+                    setItemNames(normalizeItemNames(file.itemNames));
                     setExamTitle(file.examTitle);
                     setStudentsCount(file.studentsCount || DEFAULT_STUDENTS_COUNT);
                     setFormInputs(file.formInputs || { school: '', subject: '', grade: '', date: new Date().toLocaleDateString('ar-EG'), items: {} });
@@ -1701,41 +1892,38 @@
                 }
             };
 
-            const totalExamScore = useMemo(() => maxScores.reduce((a, b) => a + b, 0), [maxScores]);
+            const totalExamScore = useMemo(() => round2(maxScores.reduce((a, b) => a + b, 0)), [maxScores]);
+
+            // كل تغيير في الدرجات العظمى يمر من هنا: ينبّه قبل إنقاص أي درجة مدخلة
+            const applyMaxScores = (next) => {
+                const affected = studentsData.filter(s => next.some((max, i) => s[`q${i + 1}`] > max)).length;
+                if (affected > 0 && !confirm(`هذا التغيير سيُنقص أو يحذف درجات مدخلة لعدد ${affected} من الطلاب، لأنها أعلى من الدرجة الجديدة أو لأن المفردة حُذفت. هل تريد المتابعة؟`)) return false;
+                setMaxScores(next);
+                if (affected > 0) setStudentsData(prev => prev.map(student => {
+                    const newStudent = { ...student };
+                    next.forEach((max, i) => { if (newStudent[`q${i + 1}`] > max) newStudent[`q${i + 1}`] = max; });
+                    return newStudent;
+                }));
+                return true;
+            };
 
             const handleTotalScoreChange = (newTotal) => {
                 const total = parseInt(newTotal);
                 if (isNaN(total)) return;
-                const newMaxScores = [...maxScores];
-                for (let i = 0; i < QUESTIONS_COUNT; i++) { newMaxScores[i] = i < total ? 1 : 0; }
-                setMaxScores(newMaxScores);
-                setStudentsData(prev => prev.map(student => {
-                    const newStudent = { ...student };
-                    for (let i = 1; i <= QUESTIONS_COUNT; i++) {
-                        const qMax = newMaxScores[i-1];
-                        if (newStudent[`q${i}`] > qMax) newStudent[`q${i}`] = qMax;
-                    }
-                    return newStudent;
-                }));
+                applyMaxScores(Array.from({ length: QUESTIONS_COUNT }, (_, i) => i < total ? 1 : 0));
+            };
+
+            const handleSaveItems = (nextMax, nextNames) => {
+                if (!applyMaxScores(nextMax)) return;
+                setItemNames(normalizeItemNames(nextNames));
+                setItemsEditor(null);
             };
 
             const handleUpdateData = (id, key, value) => {
                 setStudentsData(prev => prev.map(s => s.id === id ? { ...s, [key]: value } : s));
             };
 
-            const handleUpdateMaxScore = (index, value) => {
-                const newMaxScores = [...maxScores];
-                newMaxScores[index] = value;
-                setMaxScores(newMaxScores);
-                const qKey = `q${index + 1}`;
-                if (value === 0) {
-                    setStudentsData(prev => prev.map(student => ({ ...student, [qKey]: 0 })));
-                } else {
-                    setStudentsData(prev => prev.map(student => {
-                        return student[qKey] > value ? { ...student, [qKey]: value } : student;
-                    }));
-                }
-            };
+            const handleUpdateMaxScore = (index, value) => applyMaxScores(maxScores.map((m, i) => i === index ? value : m));
 
             const handleResetData = () => {
                 if (window.confirm("هل أنت متأكد من تصفير جميع درجات الطلاب؟")) {
@@ -1775,7 +1963,7 @@
             };
 
             const downloadData = (extra, fileName) => {
-                const dataStr = JSON.stringify({ studentsData, maxScores, examTitle, studentsCount, formInputs, ...extra });
+                const dataStr = JSON.stringify({ studentsData, maxScores, itemNames, examTitle, studentsCount, formInputs, ...extra });
                 const blob = new Blob([dataStr], { type: "application/json" });
                 const url = URL.createObjectURL(blob);
                 const link = document.createElement('a');
@@ -1804,6 +1992,7 @@
                         if (importedData.studentsData && importedData.maxScores) {
                             setStudentsData(importedData.studentsData);
                             setMaxScores(importedData.maxScores);
+                            setItemNames(normalizeItemNames(importedData.itemNames));
                             if (importedData.examTitle) setExamTitle(importedData.examTitle);
                             if (importedData.studentsCount) setStudentsCount(importedData.studentsCount);
                             if (importedData.formInputs) setFormInputs(importedData.formInputs);
@@ -1841,14 +2030,14 @@
                     <main className={`max-w-7xl mx-auto p-4 md:p-6 print:p-0 print:max-w-none ${isAppearanceOpen ? 'pb-[62vh] md:pb-6 md:pl-[344px]' : ''}`}>
                         {activeTab === 'entry' ? (
                             <DataEntryView 
-                                data={studentsData} maxScores={maxScores} onUpdateData={handleUpdateData} onUpdateMaxScore={handleUpdateMaxScore} 
+                                data={studentsData} maxScores={maxScores} itemNames={itemNames} onUpdateData={handleUpdateData} onUpdateMaxScore={handleUpdateMaxScore} onEditItems={(index) => setItemsEditor({ index })} onEditInfo={() => setIsInfoOpen(true)}
                                 onRandomize={handleRandomize} onReset={handleResetData} totalScore={totalExamScore} examTitle={examTitle} 
                                 setExamTitle={setExamTitle} studentCount={studentsCount} onStudentCountChange={setStudentsCount} 
                                 onExport={handleExport} onImport={handleImport} onOpenFileManager={() => setIsFileManagerOpen(true)} onOpenCollect={() => setIsCollectOpen(true)} onTotalScoreChange={handleTotalScoreChange}
                             />
                         ) : (
                             <AnalysisDashboard 
-                                data={studentsData} maxScores={maxScores} totalScore={totalExamScore} examTitle={examTitle} 
+                                data={studentsData} maxScores={maxScores} itemNames={itemNames} totalScore={totalExamScore} examTitle={examTitle} 
                                 formInputs={formInputs} handleFormInputChange={handleFormInputChange} handleFormItemChange={handleFormItemChange}
                                 appearance={appearance} setOption={setOption}
                             />
@@ -1857,7 +2046,11 @@
 
                     <AppearancePanel isOpen={isAppearanceOpen} onClose={() => setIsAppearanceOpen(false)} appearance={appearance} setAppearance={setAppearance} />
 
-                    <CollectModal isOpen={isCollectOpen} onClose={() => setIsCollectOpen(false)} studentsData={studentsData} maxScores={maxScores} examTitle={examTitle} onExport={handleDeviceExport} onMerge={handleMergeDevices} />
+                    {isInfoOpen && <SchoolInfoModal onClose={() => setIsInfoOpen(false)} formInputs={formInputs} onChange={handleFormInputChange} />}
+
+                    {itemsEditor && <ItemsEditor onClose={() => setItemsEditor(null)} maxScores={maxScores} itemNames={itemNames} focusIndex={itemsEditor.index} onSave={handleSaveItems} />}
+
+                    <CollectModal isOpen={isCollectOpen} onClose={() => setIsCollectOpen(false)} studentsData={studentsData} maxScores={maxScores} itemNames={itemNames} examTitle={examTitle} defaultTeacher={formInputs.teacher} onExport={handleDeviceExport} onMerge={handleMergeDevices} />
 
                     <FileManagerModal 
                         isOpen={isFileManagerOpen} onClose={() => setIsFileManagerOpen(false)} savedFiles={Object.keys(savedFiles)} 
