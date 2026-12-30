@@ -1034,10 +1034,249 @@
             );
         };
 
+        // ================= جمع البيانات من عدة أجهزة =================
+        const sumScores = (s) => Array.from({ length: QUESTIONS_COUNT }, (_, i) => s[`q${i + 1}`]).reduce((a, b) => a + b, 0);
+        const isDefaultName = (s) => s.name === `طالب ${s.id}`;
+        // الطالب يدخل في التحليل إذا كانت له درجة أو كُتب اسمه
+        const isActiveStudent = (s) => sumScores(s) > 0 || !isDefaultName(s);
+
+        const getDeviceId = () => {
+            let id = localStorage.getItem('device_id');
+            if (!id) { id = Math.random().toString(36).slice(2, 10) + Date.now().toString(36); localStorage.setItem('device_id', id); }
+            return id;
+        };
+
+        // بصمة قصيرة تكشف النص المقطوع أو المعدّل أثناء النقل
+        const checksum = (str) => {
+            let h = 0x811c9dc5;
+            for (let i = 0; i < str.length; i++) h = Math.imul(h ^ str.charCodeAt(i), 0x01000193);
+            return (h >>> 0).toString(16).padStart(8, '0');
+        };
+        const toBase64 = (str) => { let bin = ''; new TextEncoder().encode(str).forEach(b => { bin += String.fromCharCode(b); }); return btoa(bin); };
+        const fromBase64 = (b64) => new TextDecoder().decode(Uint8Array.from(atob(b64), c => c.charCodeAt(0)));
+
+        // الاسم الافتراضي يُحفظ null حتى يُعاد ترقيمه بعد الدمج
+        const toShareRows = (studentsData) => studentsData.filter(isActiveStudent).map(s => ({
+            name: isDefaultName(s) ? null : String(s.name ?? ''),
+            scores: Array.from({ length: QUESTIONS_COUNT }, (_, i) => Number(s[`q${i + 1}`]) || 0)
+        }));
+
+        const buildShareText = ({ studentsData, maxScores, examTitle, teacher }) => {
+            const rows = toShareRows(studentsData);
+            const body = toBase64(JSON.stringify({ device: getDeviceId(), teacher, title: examTitle, max: maxScores, rows: rows.map(r => [r.name, r.scores]) }));
+            return `نتائج اختبار: ${examTitle}${teacher ? ` | المعلم: ${teacher}` : ''} | عدد الطلاب: ${rows.length}\nانسخ الرسالة كاملة والصقها في الجهاز الرئيسي\n[[EXAM1:${checksum(body)}:${body}]]`;
+        };
+
+        // يقرأ نصاً منسوخاً (قد يحوي بيانات أكثر من معلم) أو محتوى ملف "تصدير"
+        const parseShareText = (text) => {
+            const parts = [];
+            let failed = 0;
+            const add = (part) => {
+                const valid = Array.isArray(part.max) && part.max.length === QUESTIONS_COUNT && Array.isArray(part.rows) &&
+                    part.rows.every(r => Array.isArray(r.scores) && r.scores.length === QUESTIONS_COUNT);
+                if (valid) parts.push({ ...part, key: checksum(JSON.stringify([part.max, part.rows])) }); else failed++;
+            };
+            if (text.trim().startsWith('{')) {
+                try {
+                    const f = JSON.parse(text);
+                    add({ device: f.device || null, teacher: f.teacher || '', title: f.examTitle || '', max: f.maxScores, rows: toShareRows(f.studentsData) });
+                } catch (e) { failed++; }
+                return { parts, failed };
+            }
+            const found = [...text.matchAll(/\[\[EXAM1:([0-9a-f]{8}):([^\]\[]*)\]\]/g)];
+            failed = (text.match(/\[\[EXAM1/g) || []).length - found.length;
+            found.forEach(([, sum, raw]) => {
+                const body = raw.replace(/[^A-Za-z0-9+/=]/g, '');
+                if (checksum(body) !== sum) { failed++; return; }
+                try {
+                    const d = JSON.parse(fromBase64(body));
+                    add({ device: d.device, teacher: d.teacher || '', title: d.title || '', max: d.max, rows: d.rows.map(([name, scores]) => ({ name, scores })) });
+                } catch (e) { failed++; }
+            });
+            if (!found.length && !failed) failed = 1;
+            return { parts, failed };
+        };
+
+        const rowsToStudents = (rows) => rows.map((r, i) => {
+            const student = { id: i + 1, name: r.name === null ? `طالب ${i + 1}` : r.name };
+            r.scores.forEach((v, q) => { student[`q${q + 1}`] = v; });
+            return student;
+        });
+
+        const copyText = async (text) => {
+            try { await navigator.clipboard.writeText(text); return true; } catch (e) { /* نجرب الطريقة القديمة */ }
+            const area = document.createElement('textarea');
+            area.value = text;
+            area.style.position = 'fixed';
+            area.style.opacity = '0';
+            document.body.appendChild(area);
+            area.select();
+            let ok = false;
+            try { ok = document.execCommand('copy'); } catch (e) { ok = false; }
+            area.remove();
+            return ok;
+        };
+
+        const CollectModal = ({ isOpen, onClose, studentsData, maxScores, examTitle, onExport, onMerge }) => {
+            const [teacher, setTeacher] = useState(() => localStorage.getItem('teacher_name') || '');
+            const [copyState, setCopyState] = useState(null);
+            const [exportedName, setExportedName] = useState('');
+            const [dragging, setDragging] = useState(false);
+            const [parts, setParts] = useState([]);
+            const [pasteText, setPasteText] = useState('');
+            const [message, setMessage] = useState(null);
+            const [includeOwn, setIncludeOwn] = useState(true);
+            const filesRef = useRef(null);
+            useEffect(() => { localStorage.setItem('teacher_name', teacher); }, [teacher]);
+            useEffect(() => { setCopyState(null); setExportedName(''); }, [isOpen, teacher]);
+
+            const ownRows = useMemo(() => isOpen ? toShareRows(studentsData) : [], [isOpen, studentsData]);
+            if (!isOpen) return null;
+
+            const useOwn = includeOwn && ownRows.length > 0;
+            // المرجع في الدرجات العظمى: هذا الجهاز إن كانت بياناته ضمن الدمج، وإلا أول بيانات مضافة
+            const refMax = useOwn || !parts.length ? maxScores : parts[0].max;
+            const allRows = [...(useOwn ? ownRows : []), ...parts.flatMap(p => p.rows)];
+            const partLabel = (p, i) => p.teacher || p.fileName || `جهاز ${i + 1}`;
+            const checked = parts.map((p, i) => {
+                const diff = p.max.map((m, q) => m !== refMax[q] ? `م${q + 1}` : null).filter(Boolean);
+                const warnings = [];
+                if (p.device && parts.some((o, j) => j < i && o.device === p.device)) warnings.push('أُضيفت بيانات من الجهاز نفسه مرتين. إن كانت هذه نسخة محدّثة فاحذف القديمة.');
+                const ownScores = new Set(ownRows.map(r => r.scores.join()));
+                if (useOwn && p.rows.length && p.rows.every(r => ownScores.has(r.scores.join()))) warnings.push('يبدو أن هذه الدرجات موجودة في هذا الجهاز من قبل.');
+                return { ...p, diff, warnings };
+            });
+            const hasDiff = checked.some(p => p.diff.length > 0);
+            const nameCounts = {};
+            allRows.forEach(r => { const n = (r.name || '').trim(); if (n) nameCounts[n] = (nameCounts[n] || 0) + 1; });
+            const repeated = Object.keys(nameCounts).filter(n => nameCounts[n] > 1);
+
+            const addSources = (sources) => {
+                const next = [...parts];
+                const badFiles = [];
+                let failed = 0, added = 0, same = 0, empty = 0;
+                sources.forEach(({ text, fileName }) => {
+                    const res = parseShareText(text);
+                    failed += res.failed;
+                    if (res.failed && fileName) badFiles.push(fileName);
+                    res.parts.forEach(p => {
+                        if (!p.rows.length) empty++;
+                        else if (next.some(o => o.key === p.key)) same++;
+                        else { next.push({ ...p, fileName }); added++; }
+                    });
+                });
+                setParts(next);
+                const notes = [];
+                if (added) notes.push(sources[0].fileName ? `عدد الملفات المضافة: ${added}.` : 'تمت الإضافة.');
+                if (same) notes.push('بعض البيانات مضافة من قبل، فلم تُكرَّر.');
+                if (empty) notes.push('بعض البيانات لا تحوي أي طالب.');
+                if (badFiles.length) notes.push(`تعذّرت قراءة: ${badFiles.join('، ')}. اطلب من المعلم تصدير الملف من جديد.`);
+                else if (failed) notes.push('تعذّرت قراءة بعض البيانات. تأكد من نسخ الرسالة كاملة دون تعديل.');
+                setMessage({ ok: !failed && !same && !empty, text: notes.join(' ') });
+                return failed === 0;
+            };
+
+            const handlePasteChange = (text) => {
+                setPasteText(text);
+                if (!text.trim()) { setMessage(null); return; }
+                if (addSources([{ text }])) setPasteText('');
+            };
+            const readFiles = async (list) => {
+                const files = [...list];
+                if (files.length) addSources(await Promise.all(files.map(async f => ({ text: await f.text(), fileName: f.name }))));
+            };
+            const handleFiles = (e) => { readFiles(e.target.files); e.target.value = null; };
+            const handleDrop = (e) => { e.preventDefault(); setDragging(false); readFiles(e.dataTransfer.files); };
+            const handleCopy = async () => {
+                const text = buildShareText({ studentsData, maxScores, examTitle, teacher: teacher.trim() });
+                setCopyState(await copyText(text) ? { ok: true } : { ok: false, text });
+            };
+            const handleMerge = () => {
+                if (ownRows.length > 0 && !useOwn && !confirm(`بيانات هذا الجهاز (${ownRows.length} من الطلاب) لن تدخل في الدمج وستحل البيانات الجديدة محلها. هل تريد المتابعة؟`)) return;
+                onMerge({ rows: allRows, max: refMax, title: useOwn ? '' : parts[0].title, backup: ownRows.length > 0 });
+                setParts([]); setPasteText(''); setMessage(null); setIncludeOwn(true);
+            };
+
+            return (
+                <div className="modal-overlay" onClick={onClose}>
+                    <div role="dialog" aria-modal="true" aria-label="جمع من عدة أجهزة" className="bg-white rounded-lg shadow-xl w-full max-w-2xl p-6 m-4 max-h-[90vh] overflow-y-auto" onClick={e => e.stopPropagation()}>
+                        <div className="flex justify-between items-center mb-4 border-b pb-2">
+                            <h3 className="text-xl font-bold text-slate-800 flex items-center gap-2"><Icons.Users /> جمع من عدة أجهزة</h3>
+                            <button onClick={onClose} aria-label="إغلاق" className="text-slate-400 hover:text-red-500"><Icons.X /></button>
+                        </div>
+
+                        <section className="mb-6">
+                            <h4 className="font-bold text-slate-900">في جهاز كل معلم: تصدير ملف</h4>
+                            <p className="text-sm text-slate-600 mt-1 mb-3">بعد إدخال الدرجات اكتب اسمك وصدّر الملف، ثم أرسله إلى الجهاز الرئيسي عبر واتساب أو البريد أو ذاكرة USB.</p>
+                            <div className="flex flex-wrap gap-2">
+                                <input type="text" value={teacher} onChange={(e) => setTeacher(e.target.value)} aria-label="اسم المعلم" placeholder="اسم المعلم" className="flex-1 min-w-[180px] border border-slate-300 rounded-lg px-3 py-2 focus:outline-none focus:border-blue-500" />
+                                <button onClick={() => setExportedName(onExport(teacher.trim(), ownRows.length))} disabled={!ownRows.length} className="flex items-center gap-2 bg-blue-600 text-white font-bold px-4 py-2 rounded-lg hover:bg-blue-700 disabled:opacity-50 disabled:cursor-not-allowed whitespace-nowrap"><Icons.Download /> تصدير ملف هذا الجهاز ({ownRows.length})</button>
+                            </div>
+                            {exportedName && <p role="status" className="text-sm font-medium text-green-700 mt-2">تم التصدير. ستجد الملف في مجلد التنزيلات باسم: <bdi>{exportedName}</bdi></p>}
+                            <button onClick={handleCopy} disabled={!ownRows.length} className="text-sm font-medium text-blue-700 hover:underline disabled:opacity-50 disabled:no-underline mt-2">أو انسخ البيانات كنص</button>
+                            {!ownRows.length && <p className="text-sm text-slate-500 mt-2">لا توجد درجات مدخلة في هذا الجهاز بعد.</p>}
+                            {ownRows.length > 0 && ownRows.length < studentsData.length && <p className="text-sm text-slate-500 mt-2">في الجدول {studentsData.length} صفاً، ويُصدَّر منها {ownRows.length}. الطالب الذي مجموعه صفر لا يُحسب إلا إذا كُتب اسمه.</p>}
+                            {copyState && copyState.ok && <p role="status" className="text-sm font-medium text-green-700 mt-2">تم النسخ. الصق البيانات الآن في رسالة إلى الجهاز الرئيسي.</p>}
+                            {copyState && !copyState.ok && (
+                                <div className="mt-2">
+                                    <p className="text-sm font-medium text-red-700 mb-1">لم يسمح المتصفح بالنسخ التلقائي. انقر داخل المربع ثم اضغط Ctrl+C.</p>
+                                    <textarea readOnly dir="ltr" rows={3} value={copyState.text} onFocus={(e) => e.target.select()} aria-label="البيانات للنسخ اليدوي" className="w-full border border-slate-300 rounded-lg p-2 text-xs" />
+                                </div>
+                            )}
+                        </section>
+
+                        <section className="border-t border-slate-200 pt-5">
+                            <h4 className="font-bold text-slate-900">في الجهاز الرئيسي: دمج الملفات</h4>
+                            <p className="text-sm text-slate-600 mt-1 mb-3">اختر ملفات المعلمين كلها دفعة واحدة، ثم اضغط دمج.</p>
+                            <input type="file" ref={filesRef} onChange={handleFiles} accept=".json,application/json" multiple className="hidden" />
+                            <button onClick={() => filesRef.current.click()} onDragOver={(e) => { e.preventDefault(); setDragging(true); }} onDragLeave={() => setDragging(false)} onDrop={handleDrop}
+                                className={`w-full flex flex-col items-center gap-1 border-2 border-dashed rounded-lg py-6 px-4 text-blue-700 hover:bg-blue-50 ${dragging ? 'border-blue-600 bg-blue-50' : 'border-slate-300'}`}>
+                                <Icons.Upload />
+                                <span className="font-bold">اختيار ملفات المعلمين</span>
+                                <span className="text-sm text-slate-600">أو اسحب الملفات وأفلتها هنا</span>
+                            </button>
+                            <details className="mt-2">
+                                <summary className="text-sm font-medium text-blue-700 cursor-pointer">أو الصق بيانات منسوخة كنص</summary>
+                                <textarea rows={3} value={pasteText} onChange={(e) => handlePasteChange(e.target.value)} aria-label="لصق بيانات المعلمين" placeholder="الصق البيانات هنا (Ctrl+V)" className="w-full mt-2 border border-slate-300 rounded-lg p-3 text-sm focus:outline-none focus:border-blue-500" />
+                            </details>
+                            {message && <p role="status" className={`text-sm font-medium mt-2 ${message.ok ? 'text-green-700' : 'text-red-700'}`}>{message.text}</p>}
+
+                            <ul className="mt-4 border border-slate-200 rounded-lg divide-y divide-slate-200">
+                                <li className="p-3">
+                                    <label className="flex items-center gap-2 text-sm">
+                                        <input type="checkbox" checked={useOwn} disabled={!ownRows.length} onChange={(e) => setIncludeOwn(e.target.checked)} />
+                                        <span className="font-medium text-slate-900">بيانات هذا الجهاز</span>
+                                        <span className="mr-auto text-slate-600">عدد الطلاب: <strong>{ownRows.length}</strong></span>
+                                    </label>
+                                </li>
+                                {checked.map((p, i) => (
+                                    <li key={p.key} className="p-3 text-sm">
+                                        <div className="flex items-center gap-3">
+                                            <span className="font-medium text-slate-900">{partLabel(p, i)}</span>
+                                            <span className="mr-auto text-slate-600">عدد الطلاب: <strong>{p.rows.length}</strong></span>
+                                            <button onClick={() => { setParts(parts.filter(o => o.key !== p.key)); setMessage(null); }} aria-label={`حذف بيانات ${partLabel(p, i)}`} className="text-red-700 hover:underline">حذف</button>
+                                        </div>
+                                        {p.diff.length > 0 && <p className="text-red-700 mt-1">الدرجة العظمى مختلفة في: {p.diff.slice(0, 8).join('، ')}{p.diff.length > 8 ? ` و${p.diff.length - 8} غيرها` : ''}. وحّد الدرجات العظمى ثم صدّر الملف من جديد.</p>}
+                                        {p.warnings.map(w => <p key={w} className="text-amber-700 mt-1">{w}</p>)}
+                                    </li>
+                                ))}
+                            </ul>
+                            {repeated.length > 0 && <p className="text-sm text-amber-700 mt-2">أسماء مكررة، تأكد أنها لطلاب مختلفين: {repeated.slice(0, 6).join('، ')}{repeated.length > 6 ? ` و${repeated.length - 6} غيرها` : ''}.</p>}
+
+                            <div className="flex flex-wrap items-center justify-between gap-3 mt-4">
+                                <span className="text-slate-700">المجموع بعد الدمج: <strong className="text-xl text-slate-900">{allRows.length}</strong></span>
+                                <button onClick={handleMerge} disabled={!parts.length || hasDiff} className="bg-blue-600 text-white font-bold px-6 py-2 rounded-lg hover:bg-blue-700 disabled:opacity-50 disabled:cursor-not-allowed">دمج الملفات</button>
+                            </div>
+                        </section>
+                    </div>
+                </div>
+            );
+        };
+
         const DataEntryView = ({ 
             data, maxScores, onUpdateData, onUpdateMaxScore, onRandomize, onReset, 
             totalScore, examTitle, setExamTitle, studentCount, onStudentCountChange,
-            onExport, onImport, onOpenFileManager, onTotalScoreChange
+            onExport, onImport, onOpenFileManager, onOpenCollect, onTotalScoreChange
         }) => {
             const fileInputRef = useRef(null);
 
@@ -1082,6 +1321,7 @@
                                 placeholder="انقر هنا لكتابة اسم الاختبار أو الصف..." />
                             <div className="flex flex-wrap items-center gap-2">
                                 <button onClick={onOpenFileManager} className="flex items-center gap-2 px-3 py-2 text-sm font-medium text-slate-700 border border-slate-300 hover:bg-slate-50 rounded-lg whitespace-nowrap" title="إدارة الملفات المحفوظة"><Icons.Folder /> ملفات محفوظة</button>
+                                <button onClick={onOpenCollect} className="flex items-center gap-2 px-3 py-2 text-sm font-medium text-slate-700 border border-slate-300 hover:bg-slate-50 rounded-lg whitespace-nowrap" title="توزيع الإدخال على عدة أجهزة ثم دمجها"><Icons.Users /> جمع من عدة أجهزة</button>
                                 <button onClick={onExport} className="flex items-center gap-2 px-3 py-2 text-sm font-medium text-slate-700 border border-slate-300 hover:bg-slate-50 rounded-lg whitespace-nowrap" title="تصدير كملف JSON"><Icons.Download /> تصدير</button>
                                 <input type="file" ref={fileInputRef} onChange={handleFileChange} accept=".json" className="hidden" />
                                 <button onClick={triggerFileUpload} className="flex items-center gap-2 px-3 py-2 text-sm font-medium text-slate-700 border border-slate-300 hover:bg-slate-50 rounded-lg whitespace-nowrap" title="استيراد ملف"><Icons.Upload /> استيراد</button>
@@ -1176,11 +1416,7 @@
             const chartH = printing ? 155 : '100%';
 
             const stats = useMemo(() => {
-                const activeStudents = data.filter((s, idx) => {
-                    const total = Array.from({ length: QUESTIONS_COUNT }, (_, i) => s[`q${i + 1}`]).reduce((a, b) => a + b, 0);
-                    const isDefaultName = s.name === `طالب ${s.id}`;
-                    return total > 0 || !isDefaultName;
-                });
+                const activeStudents = data.filter(isActiveStudent);
                 const analysisData = activeStudents.length > 0 ? activeStudents : [];
                 const actualStudentCount = analysisData.length;
                 
@@ -1358,8 +1594,8 @@
 
         const App = () => {
             const [activeTab, setActiveTab] = useState('entry'); 
-            const [studentsCount, setStudentsCount] = useState(DEFAULT_STUDENTS_COUNT);
             const [isFileManagerOpen, setIsFileManagerOpen] = useState(false);
+            const [isCollectOpen, setIsCollectOpen] = useState(false);
             const [isAppearanceOpen, setIsAppearanceOpen] = useState(false);
             const [appearance, setAppearance] = useState(loadAppearance);
             const setOption = (patch) => setAppearance(prev => ({ ...prev, ...patch }));
@@ -1374,6 +1610,8 @@
                 const savedData = localStorage.getItem('current_studentsData');
                 return savedData ? JSON.parse(savedData) : generateInitialData(DEFAULT_STUDENTS_COUNT);
             });
+            // العدد يتبع البيانات المحفوظة حتى لا يُحذف الطلاب الزائدون عن 100 عند إعادة فتح الصفحة
+            const [studentsCount, setStudentsCount] = useState(studentsData.length);
             const [maxScores, setMaxScores] = useState(() => {
                 const savedScores = localStorage.getItem('current_maxScores');
                 return savedScores ? JSON.parse(savedScores) : initialMaxScores;
@@ -1416,6 +1654,19 @@
                 setSavedFiles(prev => ({ ...prev, [fileName]: newSave }));
                 alert(`تم حفظ الملف باسم "${fileName}" بنجاح.`);
                 setIsFileManagerOpen(false);
+            };
+
+            const handleMergeDevices = ({ rows, max, title, backup }) => {
+                if (backup) {
+                    const save = { studentsData, maxScores, examTitle, studentsCount, formInputs, timestamp: new Date().toISOString() };
+                    setSavedFiles(prev => ({ ...prev, 'نسخة تلقائية قبل الدمج': save }));
+                }
+                setStudentsData(rowsToStudents(rows));
+                setStudentsCount(rows.length);
+                setMaxScores(max);
+                if (title) setExamTitle(title);
+                setIsCollectOpen(false);
+                alert(`تم الدمج. عدد الطلاب الآن: ${rows.length}.${backup ? '\nحُفظت بيانات هذا الجهاز السابقة في «ملفات محفوظة» باسم «نسخة تلقائية قبل الدمج».' : ''}`);
             };
 
             const handleLoadFile = (fileName) => {
@@ -1510,16 +1761,26 @@
                 }));
             };
 
-            const handleExport = () => {
-                const dataStr = JSON.stringify({ studentsData, maxScores, examTitle, studentsCount, formInputs });
+            const downloadData = (extra, fileName) => {
+                const dataStr = JSON.stringify({ studentsData, maxScores, examTitle, studentsCount, formInputs, ...extra });
                 const blob = new Blob([dataStr], { type: "application/json" });
                 const url = URL.createObjectURL(blob);
                 const link = document.createElement('a');
                 link.href = url;
-                link.download = `exam-analysis-backup-${new Date().toISOString().slice(0,10)}.json`;
+                link.download = fileName;
                 document.body.appendChild(link);
                 link.click();
                 document.body.removeChild(link);
+            };
+
+            const handleExport = () => downloadData({}, `exam-analysis-backup-${new Date().toISOString().slice(0,10)}.json`);
+
+            // ملف المعلم يحمل اسمه وهوية جهازه ليعرف الجهاز الرئيسي مصدر كل ملف
+            const handleDeviceExport = (teacher, count) => {
+                const safeName = teacher.replace(/[\\/:*?"<>|]+/g, ' ').trim().replace(/\s+/g, '-');
+                const fileName = `نتائج-${safeName || 'معلم'}-${count}-طالب.json`;
+                downloadData({ teacher, device: getDeviceId() }, fileName);
+                return fileName;
             };
 
             const handleImport = (file) => {
@@ -1570,7 +1831,7 @@
                                 data={studentsData} maxScores={maxScores} onUpdateData={handleUpdateData} onUpdateMaxScore={handleUpdateMaxScore} 
                                 onRandomize={handleRandomize} onReset={handleResetData} totalScore={totalExamScore} examTitle={examTitle} 
                                 setExamTitle={setExamTitle} studentCount={studentsCount} onStudentCountChange={setStudentsCount} 
-                                onExport={handleExport} onImport={handleImport} onOpenFileManager={() => setIsFileManagerOpen(true)} onTotalScoreChange={handleTotalScoreChange}
+                                onExport={handleExport} onImport={handleImport} onOpenFileManager={() => setIsFileManagerOpen(true)} onOpenCollect={() => setIsCollectOpen(true)} onTotalScoreChange={handleTotalScoreChange}
                             />
                         ) : (
                             <AnalysisDashboard 
@@ -1582,6 +1843,8 @@
                     </main>
 
                     <AppearancePanel isOpen={isAppearanceOpen} onClose={() => setIsAppearanceOpen(false)} appearance={appearance} setAppearance={setAppearance} />
+
+                    <CollectModal isOpen={isCollectOpen} onClose={() => setIsCollectOpen(false)} studentsData={studentsData} maxScores={maxScores} examTitle={examTitle} onExport={handleDeviceExport} onMerge={handleMergeDevices} />
 
                     <FileManagerModal 
                         isOpen={isFileManagerOpen} onClose={() => setIsFileManagerOpen(false)} savedFiles={Object.keys(savedFiles)} 
