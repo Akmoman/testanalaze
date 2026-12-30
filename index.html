@@ -1305,6 +1305,19 @@
                 onUpdateData(studentId, 'name', value);
             };
 
+            // العدد لا يُطبَّق أثناء الكتابة، بل عند الخروج من الخانة أو ضغط Enter، حتى لا تُحذف درجات بسبب رقم غير مكتمل
+            const [countDraft, setCountDraft] = useState(null);
+            const commitCount = () => {
+                if (countDraft === null) return;
+                setCountDraft(null);
+                const typed = parseInt(countDraft);
+                if (!(typed >= 1)) return;
+                const next = Math.min(typed, Math.max(200, studentCount));
+                const lost = data.slice(next).filter(isActiveStudent).length;
+                if (lost > 0 && !confirm(`تقليل العدد إلى ${next} سيحذف بيانات مدخلة لعدد ${lost} من الطلاب في آخر الجدول. هل تريد المتابعة؟`)) return;
+                onStudentCountChange(next);
+            };
+
             const triggerFileUpload = () => fileInputRef.current.click();
             const handleFileChange = (e) => {
                 const file = e.target.files[0];
@@ -1334,7 +1347,7 @@
                                 </select>
                             </label>
                             <label className="flex items-center gap-2">عدد الطلاب:
-                                <input type="number" min="1" max="200" value={studentCount} onChange={(e) => onStudentCountChange(parseInt(e.target.value) || 1)} className="w-20 bg-white text-center text-slate-900 font-bold border border-slate-300 rounded-lg py-1.5 focus:outline-none focus:border-blue-500" />
+                                <input type="number" min="1" max="200" value={countDraft ?? studentCount} onChange={(e) => setCountDraft(e.target.value)} onBlur={commitCount} onKeyDown={(e) => { if (e.key === 'Enter') e.target.blur(); }} className="w-20 bg-white text-center text-slate-900 font-bold border border-slate-300 rounded-lg py-1.5 focus:outline-none focus:border-blue-500" />
                             </label>
                             <span>المجموع الحالي: <strong className="text-slate-900 text-base">{totalScore}</strong></span>
                             <div className="flex gap-2 md:mr-auto">
